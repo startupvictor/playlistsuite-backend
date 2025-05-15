@@ -191,6 +191,56 @@ app.get('/playlist/:id', async (req, res) => {
   }
 });
 
+
+app.get('/track/preview', async (req, res) => {
+  const { title, artist } = req.query;
+  
+  if (!title || !artist) {
+    return res.status(400).json({ 
+      success: false, 
+      error: 'Missing required parameters: title and artist are required' 
+    });
+  }
+  
+  console.log(`Finding preview URL for track: "${title}" by ${artist}`);
+  
+  try {
+    // Use spotify-preview-finder to get the preview URL
+    const searchQuery = `${title} ${artist}`;
+    const previewResult = await spotifyPreviewFinder(searchQuery, 1);
+    
+    if (previewResult.success && previewResult.results.length > 0 && 
+        previewResult.results[0].previewUrls.length > 0) {
+      const previewUrl = previewResult.results[0].previewUrls[0];
+      console.log(`Found preview URL for "${title}" by ${artist}`);
+      
+      return res.json({
+        success: true,
+        track_title: title,
+        artist: artist,
+        preview_url: previewUrl
+      });
+    } else {
+      console.log(`No preview URL found for "${title}" by ${artist}`);
+      return res.status(404).json({
+        success: false,
+        track_title: title,
+        artist: artist,
+        error: 'No preview URL found for this track'
+      });
+    }
+  } catch (error) {
+    console.error(`Error finding preview URL for "${title}" by ${artist}:`, error.message);
+    return res.status(500).json({ 
+      success: false, 
+      error: error.message 
+    });
+  }
+});
+
+
+
+
 // Start the server
 app.listen(PORT, () => {
   console.log(`Spotify Playlist Extractor API running on port ${PORT}`);
