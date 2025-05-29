@@ -271,26 +271,14 @@ async function sendCallback(playlistId, success, data = null, error = null, batc
   }
 }
 
-// Updated background processing function
+// Updated background processing function - No final callback version
 async function processPlaylistInBackground(playlistId, batchSize = 20) {
   console.log(`Starting background processing for playlist: ${playlistId} with batch size: ${batchSize}`);
   
   try {
     const tracks = await extractPlaylistTracks(playlistId, batchSize);
-    
-    // Send final summary callback (optional, since batches were already sent)
-    const finalBatchInfo = {
-      current_batch: 'FINAL_SUMMARY',
-      total_batches: Math.ceil(tracks.length / batchSize),
-      batch_size: tracks.length,
-      is_final_batch: true,
-      total_processed: tracks.length,
-      estimated_total: tracks.length,
-      processing_complete: true
-    };
-    
-    await sendCallback(playlistId, true, tracks, null, finalBatchInfo);
     console.log(`Background processing completed successfully for playlist: ${playlistId}`);
+    // No final callback needed - last batch already has is_final_batch: true
   } catch (error) {
     console.error(`Background processing failed for playlist ${playlistId}:`, error.message);
     // Error callback should have been sent from extractPlaylistTracks
