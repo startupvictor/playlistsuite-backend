@@ -13,8 +13,8 @@ const CLIENT_ID = process.env.SPOTIFY_CLIENT_ID;
 const CLIENT_SECRET = process.env.SPOTIFY_CLIENT_SECRET;
 const CALLBACK_URL = process.env.CALL_BACK_URL;
 
-// Main function to extract tracks from a playlist
-async function extractPlaylistTracks(playlistId) {
+// Main function to extract tracks from a playlist with batching
+async function extractPlaylistTracks(playlistId, batchSize = 20) {
   try {
     // Step 1: Get access token
     const token = await getSpotifyAccessToken();
@@ -22,8 +22,8 @@ async function extractPlaylistTracks(playlistId) {
     // Step 2: Extract all tracks with pagination
     const allTracks = await getAllPlaylistTracks(playlistId, token);
     
-    // Step 3: Process and format the tracks data (with preview URLs)
-    const formattedTracks = await formatTracksData(allTracks);
+    // Step 3: Process and format the tracks data in batches (with preview URLs and callbacks)
+    const formattedTracks = await formatTracksDataInBatches(allTracks, playlistId, batchSize);
     
     console.log(`Successfully extracted ${formattedTracks.length} tracks from playlist ${playlistId}`);
     return formattedTracks;
@@ -32,6 +32,17 @@ async function extractPlaylistTracks(playlistId) {
     if (error.response) {
       console.error('API Error Details:', error.response.data);
     }
+    
+    // Send error callback
+    try {
+      await sendCallback(playlistId, false, null, error.message, {
+        error_occurred_during: 'playlist_extraction',
+        timestamp: new Date().toISOString()
+      });
+    } catch (callbackError) {
+      console.error('Failed to send error callback:', callbackError.message);
+    }
+    
     throw error;
   }
 }
@@ -99,66 +110,109 @@ async function getAllPlaylistTracks(playlistId, token) {
   return allTracks;
 }
 
-// Format tracks data according to requirements and find preview URLs
-async function formatTracksData(tracks) {
-  console.log('Formatting track data and fetching missing preview URLs...');
+// Modified format tracks function to process in batches
+async function formatTracksDataInBatches(tracks, playlistId, batchSize = 20) {
+  console.log(`Processing ${tracks.length} tracks in batches of ${batchSize}...`);
   
-  const formattedTracks = [];
+  const totalTracks = tracks.length;
+  const totalBatches = Math.ceil(totalTracks / batchSize);
+  let processedTracks = [];
   
-  // Process tracks one by one to get preview URLs for those with missing previews
-  for (let i = 0; i < tracks.length; i++) {
-    const item = tracks[i];
-    const track = item.track;
+  for (let batchIndex = 0; batchIndex < totalBatches; batchIndex++) {
+    const startIndex = batchIndex * batchSize;
+    const endIndex = Math.min(startIndex + batchSize, totalTracks);
+    const currentBatch = tracks.slice(startIndex, endIndex);
     
-    // Get highest quality album image
-    const albumImages = track.album.images;
-    const highestQualityImage = albumImages.length > 0 ? 
-      albumImages.reduce((prev, current) => (prev.height > current.height) ? prev : current) : 
-      { url: null };
+    console.log(`Processing batch ${batchIndex + 1}/${totalBatches} (tracks ${startIndex + 1}-${endIndex})`);
     
-    let previewUrl = track.preview_url;
+    const batchResults = [];
     
-    // If preview URL is null, try to find it using spotify-preview-finder
-    if (!previewUrl) {
-      try {
-        console.log(`Finding preview URL for "${track.name}" by ${track.artists[0].name} (${i+1}/${tracks.length})...`);
-        const searchQuery = `${track.name} ${track.artists[0].name}`;
-        const previewResult = await spotifyPreviewFinder(searchQuery, 1);
-        
-        if (previewResult.success && previewResult.results.length > 0 && 
-            previewResult.results[0].previewUrls.length > 0) {
-          previewUrl = previewResult.results[0].previewUrls[0];
-          console.log(`Found preview URL for "${track.name}"`);
-        } else {
-          console.log(`No preview URL found for "${track.name}"`);
+    // Process current batch
+    for (let i = 0; i < currentBatch.length; i++) {
+      const item = currentBatch[i];
+      const track = item.track;
+      
+      // Get highest quality album image
+      const albumImages = track.album.images;
+      const highestQualityImage = albumImages.length > 0 ? 
+        albumImages.reduce((prev, current) => (prev.height > current.height) ? prev : current) : 
+        { url: null };
+      
+      let previewUrl = track.preview_url;
+      
+      // If preview URL is null, try to find it using spotify-preview-finder
+      if (!previewUrl) {
+        try {
+          const globalIndex = startIndex + i + 1;
+          console.log(`Finding preview URL for "${track.name}" by ${track.artists[0].name} (${globalIndex}/${totalTracks})...`);
+          const searchQuery = `${track.name} ${track.artists[0].name}`;
+          const previewResult = await spotifyPreviewFinder(searchQuery, 1);
+          
+          if (previewResult.success && previewResult.results.length > 0 && 
+              previewResult.results[0].previewUrls.length > 0) {
+            previewUrl = previewResult.results[0].previewUrls[0];
+            console.log(`Found preview URL for "${track.name}"`);
+          } else {
+            console.log(`No preview URL found for "${track.name}"`);
+          }
+        } catch (error) {
+          console.error(`Error finding preview URL for "${track.name}":`, error.message);
         }
-      } catch (error) {
-        console.error(`Error finding preview URL for "${track.name}":`, error.message);
+        
+        // Small delay to avoid rate limiting
+        await new Promise(resolve => setTimeout(resolve, 300));
       }
       
-      // Small delay to avoid rate limiting
-      await new Promise(resolve => setTimeout(resolve, 300));
+      const formattedTrack = {
+        date_added: new Date(item.added_at).toISOString(),
+        album_img: highestQualityImage.url,
+        album_name: track.album.name,
+        album_id: track.album.id,
+        artist_name: track.artists[0].name,
+        artist_id: track.artists[0].id,
+        duration_ms: track.duration_ms,
+        id: track.id,
+        preview_url: previewUrl,
+        title: track.name
+      };
+      
+      batchResults.push(formattedTrack);
     }
     
-    formattedTracks.push({
-      date_added: new Date(item.added_at).toISOString(),
-      album_img: highestQualityImage.url,
-      album_name: track.album.name,
-      album_id: track.album.id,
-      artist_name: track.artists[0].name,
-      artist_id: track.artists[0].id,
-      duration_ms: track.duration_ms,
-      id: track.id,
-      preview_url: previewUrl,
-      title: track.name
-    });
+    // Add current batch to processed tracks
+    processedTracks = [...processedTracks, ...batchResults];
+    
+    // Prepare batch info
+    const batchInfo = {
+      current_batch: batchIndex + 1,
+      total_batches: totalBatches,
+      batch_size: batchResults.length,
+      is_final_batch: batchIndex === totalBatches - 1,
+      total_processed: processedTracks.length,
+      estimated_total: totalTracks
+    };
+    
+    try {
+      // Send callback for this batch
+      await sendCallback(playlistId, true, batchResults, null, batchInfo);
+      console.log(`Batch ${batchIndex + 1}/${totalBatches} callback sent successfully`);
+    } catch (error) {
+      console.error(`Failed to send callback for batch ${batchIndex + 1}:`, error.message);
+      // Continue processing even if callback fails
+    }
+    
+    // Small delay between batches to be gentle on the callback endpoint
+    if (!batchInfo.is_final_batch) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
   }
   
-  return formattedTracks;
+  console.log(`All ${totalBatches} batches processed successfully!`);
+  return processedTracks;
 }
 
-// Function to send callback to your app
-async function sendCallback(playlistId, success, data = null, error = null) {
+// Enhanced callback function to handle batch updates
+async function sendCallback(playlistId, success, data = null, error = null, batchInfo = null) {
   if (!CALLBACK_URL) {
     console.error('CALLBACK_URL not configured in environment variables');
     return;
@@ -173,12 +227,31 @@ async function sendCallback(playlistId, success, data = null, error = null) {
   if (success) {
     callbackData.track_count = data.length;
     callbackData.tracks = data;
+    
+    // Add batch information if provided
+    if (batchInfo) {
+      callbackData.batch_info = {
+        current_batch: batchInfo.current_batch,
+        total_batches: batchInfo.total_batches,
+        batch_size: batchInfo.batch_size,
+        is_final_batch: batchInfo.is_final_batch,
+        total_tracks_processed: batchInfo.total_processed,
+        estimated_total_tracks: batchInfo.estimated_total
+      };
+    }
   } else {
     callbackData.error = error;
+    if (batchInfo) {
+      callbackData.batch_info = batchInfo;
+    }
   }
 
   try {
     console.log(`Sending callback to: ${CALLBACK_URL} for playlist: ${playlistId}`);
+    if (batchInfo) {
+      console.log(`Batch ${batchInfo.current_batch}/${batchInfo.total_batches} - ${batchInfo.total_processed}/${batchInfo.estimated_total} tracks processed`);
+    }
+    
     const response = await axios({
       method: 'post',
       url: CALLBACK_URL,
@@ -198,17 +271,29 @@ async function sendCallback(playlistId, success, data = null, error = null) {
   }
 }
 
-// Background processing function
-async function processPlaylistInBackground(playlistId) {
-  console.log(`Starting background processing for playlist: ${playlistId}`);
+// Updated background processing function
+async function processPlaylistInBackground(playlistId, batchSize = 20) {
+  console.log(`Starting background processing for playlist: ${playlistId} with batch size: ${batchSize}`);
   
   try {
-    const tracks = await extractPlaylistTracks(playlistId);
-    await sendCallback(playlistId, true, tracks);
+    const tracks = await extractPlaylistTracks(playlistId, batchSize);
+    
+    // Send final summary callback (optional, since batches were already sent)
+    const finalBatchInfo = {
+      current_batch: 'FINAL_SUMMARY',
+      total_batches: Math.ceil(tracks.length / batchSize),
+      batch_size: tracks.length,
+      is_final_batch: true,
+      total_processed: tracks.length,
+      estimated_total: tracks.length,
+      processing_complete: true
+    };
+    
+    await sendCallback(playlistId, true, tracks, null, finalBatchInfo);
     console.log(`Background processing completed successfully for playlist: ${playlistId}`);
   } catch (error) {
     console.error(`Background processing failed for playlist ${playlistId}:`, error.message);
-    await sendCallback(playlistId, false, null, error.message);
+    // Error callback should have been sent from extractPlaylistTracks
   }
 }
 
@@ -217,14 +302,22 @@ app.get('/', (req, res) => {
   res.send('Spotify Playlist Extractor API. Use /playlist/:id to extract tracks from a playlist.');
 });
 
-// Modified endpoint to extract tracks from a playlist (now with background processing)
+// Updated endpoint to extract tracks from a playlist with batching
 app.get('/playlist/:id', async (req, res) => {
   const playlistId = req.params.id;
+  const batchSize = parseInt(req.query.batch_size) || 20; // Default to 20, allow customization
   
   if (!playlistId) {
     return res.status(400).json({ 
       success: false, 
       error: 'Missing playlist ID' 
+    });
+  }
+
+  if (batchSize < 1 || batchSize > 100) {
+    return res.status(400).json({ 
+      success: false, 
+      error: 'Batch size must be between 1 and 100' 
     });
   }
 
@@ -235,10 +328,10 @@ app.get('/playlist/:id', async (req, res) => {
     });
   }
   
-  console.log(`Received request for playlist: ${playlistId}`);
+  console.log(`Received request for playlist: ${playlistId} with batch size: ${batchSize}`);
   
   // Start background processing (don't await)
-  processPlaylistInBackground(playlistId).catch(error => {
+  processPlaylistInBackground(playlistId, batchSize).catch(error => {
     console.error(`Unhandled error in background processing for ${playlistId}:`, error);
   });
   
@@ -247,7 +340,8 @@ app.get('/playlist/:id', async (req, res) => {
     success: true,
     status: "processing",
     playlist_id: playlistId,
-    message: "Playlist processing started. Results will be sent to callback URL when complete.",
+    batch_size: batchSize,
+    message: `Playlist processing started with batch size ${batchSize}. Progress updates will be sent to callback URL.`,
     callback_url: CALLBACK_URL
   });
 });
@@ -309,15 +403,16 @@ app.listen(PORT, () => {
 // Command line interface for direct usage
 if (require.main === module && process.argv.length > 2 && process.argv[2] === '--cli') {
   const playlistId = process.argv[3];
+  const batchSize = parseInt(process.argv[4]) || 20;
   
   if (!playlistId) {
     console.error('Please provide a Spotify playlist ID as an argument');
-    console.log('Usage: node server.js --cli <playlist_id>');
+    console.log('Usage: node server.js --cli <playlist_id> [batch_size]');
     process.exit(1);
   }
   
-  console.log(`CLI Mode: Extracting tracks from playlist: ${playlistId}`);
-  extractPlaylistTracks(playlistId)
+  console.log(`CLI Mode: Extracting tracks from playlist: ${playlistId} with batch size: ${batchSize}`);
+  extractPlaylistTracks(playlistId, batchSize)
     .then((tracks) => {
       console.log(JSON.stringify(tracks, null, 2));
       console.log(`Total tracks: ${tracks.length}`);
